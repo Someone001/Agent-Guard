@@ -18,6 +18,11 @@ class RuleContext:
     action: Action
     segment: Optional[CommandSegment] = None
     pipeline: Optional[Pipeline] = None
+    cwd: Optional[Path] = None
+
+    @property
+    def effective_cwd(self) -> Path:
+        return self.cwd if self.cwd is not None else self.project_root
 
 
 @dataclass(frozen=True)

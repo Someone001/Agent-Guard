@@ -394,11 +394,12 @@ def _tokenize_and_split(command: str, shell: str) -> list[list[tuple[str, list[t
             i += 2
             continue
 
-        # PowerShell subexpression / scriptblock `{ ... }` or `( ... )`
+        # Subexpression / subshell grouping `( ... )`
         if ch == "(":
+            was_cmd_start = not tokens and not in_token
             in_token = True
             inner, new_i = _extract_balanced(command, i, "(", ")", shell)
-            if shell == "powershell" and any(op in inner for op in ("|", ";", "Remove-Item", "Invoke-")):
+            if was_cmd_start or (shell == "powershell" and any(op in inner for op in ("|", ";", "Remove-Item", "Invoke-"))):
                 substitutions.append(inner)
             current_token.append(f"({inner})")
             i = new_i

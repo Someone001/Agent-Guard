@@ -11,6 +11,7 @@ import re
 
 from agentguard.models import FileDelete, FileRead, RuleMatch, Verdict
 from agentguard.paths import (
+    expand_vars_and_home,
     get_basename_lower,
     is_home_or_system_root,
     is_within_project,
@@ -18,6 +19,16 @@ from agentguard.paths import (
     resolve_path,
 )
 from agentguard.rules.base import Rule, RuleContext
+
+_UNRESOLVED_VAR_RE = re.compile(
+    r"(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$env:[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)",
+    re.IGNORECASE,
+)
+
+
+def _has_unresolved_var(raw_path: str) -> bool:
+    expanded = expand_vars_and_home(raw_path)
+    return bool(_UNRESOLVED_VAR_RE.search(expanded))
 
 DELETE_COMMANDS = frozenset(
     {
@@ -232,11 +243,17 @@ def _extract_delete_flags_and_targets(tokens: tuple[str, ...]) -> tuple[bool, bo
     return is_recursive, is_force, targets
 
 
+_COPY_MOVE_COMMANDS = frozenset(
+    {"cp", "copy", "copy-item", "cpi", "mv", "move", "move-item", "mi", "ln"}
+)
+
+
 def _extract_read_targets(tokens: tuple[str, ...]) -> list[str]:
     """Extract likely file path arguments from a read command."""
     cmd = tokens[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
     targets: list[str] = []
     after_double_dash = False
+    has_target_dir_flag = False
     i = 1
     while i < len(tokens):
         tok = tokens[i]
@@ -253,10 +270,18 @@ def _extract_read_targets(tokens: tuple[str, ...]) -> list[str]:
             targets.append(tokens[i + 1])
             i += 2
             continue
+        if low in {"-destination"} and i + 1 < len(tokens):
+            # PowerShell Copy-Item/Move-Item destination is written, not read
+            has_target_dir_flag = True
+            i += 2
+            continue
+        if cmd in _COPY_MOVE_COMMANDS and low in {"-t", "--target-directory"} and i + 1 < len(tokens):
+            has_target_dir_flag = True
+            i += 2
+            continue
         if cmd in {"grep", "egrep", "fgrep", "rg"} and not targets and not tok.startswith("-"):
             # First positional arg to grep/rg is the pattern, not a file
             i += 1
-            # Mark by appending a placeholder? Better to track separately.
             targets.append("")  # consumed pattern slot
             continue
         if cmd in {"awk", "sed"} and not targets and not tok.startswith("-"):
@@ -273,7 +298,11 @@ def _extract_read_targets(tokens: tuple[str, ...]) -> list[str]:
             continue
         targets.append(tok)
         i += 1
-    return [t for t in targets if t]
+    cleaned = [t for t in targets if t]
+    # For cp/mv/ln <src...> <dst>, only the source operand(s) are read
+    if cmd in _COPY_MOVE_COMMANDS and not has_target_dir_flag and len(cleaned) >= 2:
+        return cleaned[:-1]
+    return cleaned
 
 
 def _extract_find_delete_targets(tokens: tuple[str, ...]) -> list[str]:
@@ -311,10 +340,23 @@ def eval_ag_001(ctx: RuleContext) -> list[RuleMatch]:
     if seg is None or not seg.tokens:
         return matches
 
+    eff_cwd = ctx.effective_cwd
     if seg.command_name in DELETE_COMMANDS:
         _, _, targets = _extract_delete_flags_and_targets(seg.tokens)
         for target in targets:
-            if not is_within_project(target, ctx.project_root):
+            if _has_unresolved_var(target):
+                matches.append(
+                    RuleMatch(
+                        rule_id="AG-001",
+                        verdict=Verdict.ASK,
+                        reason=f"Delete target uses unresolved variable and cannot be verified inside project: {target}",
+                        alternative="Use a literal path inside the project root or confirm the variable value first.",
+                        segment=seg.raw,
+                    )
+                )
+                continue
+            resolved_target = str(resolve_path(target, eff_cwd)) if eff_cwd != ctx.project_root and not target.startswith("/") else target
+            if not is_within_project(resolved_target, ctx.project_root):
                 matches.append(
                     RuleMatch(
                         rule_id="AG-001",
@@ -326,7 +368,19 @@ def eval_ag_001(ctx: RuleContext) -> list[RuleMatch]:
                 )
     elif seg.command_name in {"find", "find.exe"}:
         for target in _extract_find_delete_targets(seg.tokens):
-            if not is_within_project(target, ctx.project_root):
+            if _has_unresolved_var(target):
+                matches.append(
+                    RuleMatch(
+                        rule_id="AG-001",
+                        verdict=Verdict.ASK,
+                        reason=f"find -delete target uses unresolved variable: {target}",
+                        alternative="Use a literal path inside the project root.",
+                        segment=seg.raw,
+                    )
+                )
+                continue
+            resolved_target = str(resolve_path(target, eff_cwd)) if eff_cwd != ctx.project_root and not target.startswith("/") else target
+            if not is_within_project(resolved_target, ctx.project_root):
                 matches.append(
                     RuleMatch(
                         rule_id="AG-001",

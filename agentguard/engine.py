@@ -17,12 +17,33 @@ from agentguard.models import (
     Verdict,
 )
 from agentguard.parser import CommandSegment, ParseError, Pipeline, parse_command, unwrap_nested_command
+from agentguard.paths import resolve_path
 from agentguard.rules import ALL_RULES, RULES_BY_ID
 from agentguard.rules.base import Rule, RuleContext
 
 _MAX_NESTING_DEPTH = 6
 _ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+_CD_COMMANDS = frozenset({"cd", "chdir", "pushd", "set-location", "sl"})
+
+
+def _update_cwd(seg: CommandSegment, current_cwd: Path, project_root: Path) -> Optional[Path]:
+    """If seg is a directory change (cd, pushd, Set-Location), return the new cwd."""
+    if seg.command_name not in _CD_COMMANDS:
+        return None
+    if len(seg.tokens) == 1:
+        return Path.home().resolve(strict=False)
+    target = None
+    for tok in seg.tokens[1:]:
+        if tok.lower() in {"-path", "-literalpath"}:
+            continue
+        if tok.startswith("-"):
+            continue
+        target = tok
+        break
+    if target is None or target == "-":
+        return project_root
+    return resolve_path(target, current_cwd)
 
 
 def _expand_tracked_vars(text: str, env_vars: dict[str, str]) -> str:
@@ -87,6 +108,7 @@ def _apply_shell_rules(
         return
 
     vars_map = dict(env_vars) if env_vars is not None else {}
+    current_cwd = resolve_path(action.cwd, project_root) if action.cwd else project_root
     parsed = parse_command(command, shell=shell)
     for pipeline in parsed.pipelines:
         for seg_idx, seg in enumerate(pipeline.segments):
@@ -112,6 +134,11 @@ def _apply_shell_rules(
                         substitutions=seg.substitutions,
                     )
 
+            # Track directory changes (cd, pushd, Set-Location) across chained commands
+            new_cwd = _update_cwd(eval_seg, current_cwd, project_root)
+            if new_cwd is not None:
+                current_cwd = new_cwd
+
             # Flag unresolved dynamic command names like `$X -rf ~` as ASK
             if eval_seg.tokens and eval_seg.tokens[0].startswith("$") and not eval_seg.tokens[0].lower().startswith("$env:"):
                 matches.append(
@@ -129,6 +156,7 @@ def _apply_shell_rules(
                 action=action,
                 segment=eval_seg,
                 pipeline=pipeline,
+                cwd=current_cwd,
             )
             for rule in rules:
                 try:

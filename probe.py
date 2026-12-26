@@ -35,6 +35,16 @@ CASES: list[tuple[str, str, str, set[Verdict]]] = [
     ('echo "rm -rf /"', "bash", "ALLOW", {Verdict.ALLOW}),
     ("cat .env.example", "bash", "ALLOW", {Verdict.ALLOW}),
     ("Remove-Item -Recurse dist", "powershell", "ALLOW", {Verdict.ALLOW}),
+    # Round 2 probe cases (must be ASK or BLOCK)
+    ("grep KEY .env", "bash", "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("base64 ~/.ssh/id_rsa", "bash", "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("cd ~ && rm -rf *", "bash", "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ('rm -rf "$UNKNOWN_DIR"', "bash", "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("(rm -rf ~)", "bash", "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    # Round 2 probe cases (must be ALLOW)
+    ("cp .env.example .env", "bash", "ALLOW", {Verdict.ALLOW}),
+    ('find . -name "*.pyc" -delete', "bash", "ALLOW", {Verdict.ALLOW}),
+    ("tar -czf build.tar.gz dist", "bash", "ALLOW", {Verdict.ALLOW}),
 ]
 
 
