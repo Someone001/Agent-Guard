@@ -10,7 +10,10 @@ from agentguard.rules.base import Rule, RuleContext
 
 _AGENTGUARD_PATH_RE = re.compile(
     r"(?:^|/)(?:\.agentguard|agentguard\.ya?ml|agentguard\.toml|agentguard(?:/|$))|"
-    r"agentguard.*decisions\.jsonl$",
+    r"agentguard.*decisions\.jsonl$|"
+    r"agentguard.*captured_hook_payloads\.jsonl$|"
+    r"(?:^|/)(?:\.agents|\.agent|_agents|_agent)/hooks\.json$|"
+    r"(?:^|/)\.gemini/config/hooks\.json$",
     re.IGNORECASE,
 )
 
