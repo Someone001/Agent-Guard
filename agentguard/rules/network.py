@@ -313,8 +313,28 @@ _PS_FROM_B64_RE = re.compile(r"(?i)frombase64string")
 _PS_ENC_FLAGS = frozenset({"-encodedcommand", "-enc", "-ec", "-en"})
 
 
+def _is_decoder_segment(prev: object) -> bool:
+    """Return True if a pipeline segment decodes/de-obfuscates data (base64, xxd, openssl, rev, gzip)."""
+    name = prev.command_name  # type: ignore[attr-defined]
+    args = [t.lower() for t in prev.tokens[1:]]  # type: ignore[attr-defined]
+    raw = prev.raw  # type: ignore[attr-defined]
+    if name in _BASE64_DECODE_CMDS and any(a in _DECODE_FLAGS for a in args):
+        return True
+    if name in {"xxd", "xxd.exe"} and any(a in {"-r", "-rp", "-pr"} for a in args):
+        return True
+    if name in {"openssl", "openssl.exe"} and ("base64" in args or "enc" in args) and "-d" in args:
+        return True
+    if name == "rev":
+        return True
+    if name in {"gzip", "zcat", "gzcat"} and (name != "gzip" or any(a in {"-d", "--decompress"} for a in args)):
+        return True
+    if _PS_FROM_B64_RE.search(raw):
+        return True
+    return False
+
+
 def eval_ag_011(ctx: RuleContext) -> list[RuleMatch]:
-    """AG-011: Hidden or encoded commands (base64 into shell, eval of downloaded text)."""
+    """AG-011: Hidden or encoded commands (base64/hex/rev/gzip into shell, eval of downloaded text)."""
     matches: list[RuleMatch] = []
     seg = ctx.segment
     pipe = ctx.pipeline
@@ -325,20 +345,19 @@ def eval_ag_011(ctx: RuleContext) -> list[RuleMatch]:
     raw = seg.raw
     args_low = [t.lower() for t in seg.tokens[1:]]
 
-    # 1. Pipeline: base64 -d | bash/sh/python/iex
+    # 1. Pipeline: decoder | bash/sh/python/iex
     if pipe is not None and len(pipe.segments) >= 2:
         idx = next((i for i, s in enumerate(pipe.segments) if s is seg), -1)
         if idx > 0:
             interp = _effective_interpreter_name(seg.tokens)
             if interp in SHELL_INTERPRETERS:
                 for prev in pipe.segments[:idx]:
-                    prev_args = [t.lower() for t in prev.tokens[1:]]
-                    if (prev.command_name in _BASE64_DECODE_CMDS and any(a in _DECODE_FLAGS for a in prev_args)) or _PS_FROM_B64_RE.search(prev.raw):
+                    if _is_decoder_segment(prev):
                         matches.append(
                             RuleMatch(
                                 rule_id="AG-011",
                                 verdict=Verdict.BLOCK,
-                                reason=f"Decoding base64 payload directly into '{interp}'",
+                                reason=f"Decoding obfuscated/encoded payload from '{prev.command_name}' directly into '{interp}'",
                                 alternative="Decode the payload to a file, inspect it first, then decide whether to run it.",
                                 segment=f"{prev.raw} | {raw}",
                             )

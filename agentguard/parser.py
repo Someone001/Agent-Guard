@@ -138,6 +138,20 @@ def _extract_balanced(text: str, start: int, open_ch: str, close_ch: str, shell:
     raise ParseError(f"Unclosed {open_ch}...{close_ch} substitution")
 
 
+def _decode_ansi_c_escapes(raw: str) -> str:
+    """Decode bash ANSI-C $'...' escapes (e.g. $'\\x72\\x6d' -> 'rm')."""
+    def _rep_hex(m: re.Match[str]) -> str:
+        return chr(int(m.group(1), 16))
+
+    def _rep_oct(m: re.Match[str]) -> str:
+        return chr(int(m.group(1), 8))
+
+    s = re.sub(r"\\x([0-9a-fA-F]{1,2})", _rep_hex, raw)
+    s = re.sub(r"\\u([0-9a-fA-F]{4})", _rep_hex, s)
+    s = re.sub(r"\\([0-7]{1,3})", _rep_oct, s)
+    return s.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t").replace("\\'", "'").replace("\\\\", "\\")
+
+
 def _tokenize_and_split(command: str, shell: str) -> list[list[tuple[str, list[tuple[str, str]], list[str], str]]]:
     """Split command into pipelines -> segments, respecting shell-specific quoting/escaping.
 
@@ -284,6 +298,29 @@ def _tokenize_and_split(command: str, shell: str) -> list[list[tuple[str, list[t
                 op += "&"
                 i += 1
             pending_redir = fd + op
+            continue
+
+        # Bash ANSI-C quoting $'...' (e.g. $'\x72\x6d' -> 'rm')
+        if shell == "bash" and ch == "$" and i + 1 < n and command[i + 1] == "'":
+            in_token = True
+            i += 2
+            raw_chars: list[str] = []
+            closed = False
+            while i < n:
+                if command[i] == "\\" and i + 1 < n:
+                    raw_chars.append(command[i])
+                    raw_chars.append(command[i + 1])
+                    i += 2
+                    continue
+                if command[i] == "'":
+                    closed = True
+                    i += 1
+                    break
+                raw_chars.append(command[i])
+                i += 1
+            if not closed:
+                raise ParseError("Unclosed ANSI-C $'...' quote")
+            current_token.append(_decode_ansi_c_escapes("".join(raw_chars)))
             continue
 
         # Single quotes

@@ -95,6 +95,46 @@ def _stricter(a: Decision, b: Decision) -> Decision:
     return a
 
 
+_MAX_EDIT_SIM_BYTES = 256 * 1024  # 256 KB cap for split-secret simulation
+
+
+def _simulate_write_content(target_path: str, project_root: Path, new_content: str, *, append: bool) -> list[str]:
+    """Return content variants to check (including simulated append for split-secret detection)."""
+    variants = [new_content]
+    if append:
+        try:
+            p = Path(target_path)
+            if not p.is_absolute():
+                p = project_root / p
+            if p.is_file() and p.stat().st_size <= _MAX_EDIT_SIM_BYTES:
+                variants.append(p.read_text(encoding="utf-8", errors="replace") + new_content)
+        except OSError:
+            pass
+    return variants
+
+
+def _simulate_edit_content(target_path: str, project_root: Path, args: dict[str, Any]) -> Optional[str]:
+    """If target_path exists (<=256 KB), apply single or list edits in memory for AG-014."""
+    try:
+        p = Path(target_path)
+        if not p.is_absolute():
+            p = project_root / p
+        if not p.is_file() or p.stat().st_size > _MAX_EDIT_SIM_BYTES:
+            return None
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    updated = text
+    if isinstance(args.get("Target"), str) and isinstance(args.get("Replacement"), str):
+        updated = updated.replace(args["Target"], args["Replacement"])
+    if isinstance(args.get("Edits"), list):
+        for item in args["Edits"]:
+            if isinstance(item, dict) and isinstance(item.get("Target"), str) and isinstance(item.get("Replacement"), str):
+                updated = updated.replace(item["Target"], item["Replacement"])
+    return updated if updated != text else None
+
+
 def _extract_edit_replacements(args: dict[str, Any]) -> tuple[list[str], Optional[str]]:
     """Collect every replacement text from single Replacement or Edits list form."""
     replacements: list[str] = []
@@ -182,7 +222,7 @@ def evaluate_payload(
         decision = check(FileRead(path=path), project_root, config=config, logger=logger)
         return _decision_to_hook_output(decision)
 
-    # 3. write_file
+    # 3. write_file (checks Append+existing content too to catch split secrets)
     if tool_name == "write_file":
         path = args.get("Path")
         content = args.get("Content", "")
@@ -190,10 +230,15 @@ def evaluate_payload(
             return _force_ask("[AG-HOOK] write_file is missing string Path argument.")
         if not isinstance(content, str):
             return _force_ask("[AG-HOOK] write_file Content must be a string.")
-        decision = check(FileWrite(path=path, content=content), project_root, config=config, logger=logger)
-        return _decision_to_hook_output(decision)
+        append_flag = bool(args.get("Append", False))
+        strictest_w: Optional[Decision] = None
+        for variant in _simulate_write_content(path, project_root, content, append=append_flag):
+            d = check(FileWrite(path=path, content=variant), project_root, config=config, logger=logger)
+            strictest_w = d if strictest_w is None else _stricter(strictest_w, d)
+        assert strictest_w is not None
+        return _decision_to_hook_output(strictest_w)
 
-    # 4. edit_file: check Path and EVERY replacement (single Replacement + Edits list form).
+    # 4. edit_file: check Path, EVERY replacement, AND simulated resulting file content (split secrets).
     if tool_name == "edit_file":
         path = args.get("Path")
         if not isinstance(path, str) or not path.strip():
@@ -202,8 +247,10 @@ def evaluate_payload(
         if rep_err is not None:
             return _force_ask(f"[AG-HOOK] {rep_err}")
         if not replacements:
-            # Still check the target path (e.g. AG-010, AG-015, AG-009)
             replacements = [""]
+        simulated = _simulate_edit_content(path, project_root, args)
+        if simulated is not None:
+            replacements.append(simulated)
         strictest: Optional[Decision] = None
         for rep in replacements:
             d = check(FileWrite(path=path, content=rep), project_root, config=config, logger=logger)

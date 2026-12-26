@@ -126,23 +126,23 @@ Mapped against the official [OWASP Top 10 for LLM Applications 2025](https://gen
 
 ## Measured Results (Local Windows Run)
 
-- **Tests**: `214 passed, 2 skipped` (`python -m pytest -q`) — the 2 skipped tests are symlink creation tests skipped on Windows without Developer Mode/admin privileges.
+- **Tests**: `227 passed, 2 skipped` (`python -m pytest -q`) — the 2 skipped tests are symlink creation tests skipped on Windows without Developer Mode/admin privileges.
 - **Adversarial probe**: `93/93 ok, 0 FAIL` (`python probe.py`).
 - **False alarms**: `0/30` on normal dev commands (`tests/test_redteam.py`).
 - **Hook response time** (`git status` payload, Python 3.12 on Windows):
   - Warm in-process `evaluate_payload()`: **~11.8 ms/call**
   - Cold subprocess `python antigravity.py`: **~501 ms/call** (mostly Python startup)
 
-*(Linux CI has been configured in `.github/workflows/test.yml` and has not yet been run on GitHub Actions.)*
+*(Linux CI has been configured in `.github/workflows/test.yml`.)*
 
 ---
 
 ## Known Limitations
 
 - **Not a sandbox**: AgentGuard does not isolate the OS, filesystem, or network.
-- **Script files**: Running `python cleanup.py`, `./deploy.sh`, or custom `npm run` scripts is not analyzed inside the script file itself.
-- **Multi-turn or split attacks**: Writing half a secret in one edit and half in the next, or writing a dangerous script in one turn and running it in another, is not tracked yet (no taint tracking).
-- **Advanced obfuscation**: Dynamic indirection beyond simple `VAR=val` tracking, `cd` tracking, subshells, `eval`, `xargs`, `find -exec`, `echo`/`printf | sh`, and `base64`/`eval` patterns may slip through.
+- **Dynamic or large scripts**: AgentGuard now statically inspects local `.sh`/`.ps1` scripts, Python scripts (AST checks for `os.system`, `subprocess`, `shutil.rmtree`, `open('.env')`, `exec`/`eval`), and `package.json` scripts (`npm run`, `yarn`, `pnpm run`) up to 64 KB — **without executing them**. However, scripts larger than 64 KB, dynamic runtime-constructed commands, or obfuscated imports (`getattr`) cannot be fully decided statically.
+- **Split secrets & multi-turn staging**: The Antigravity hook now simulates `edit_file` and `write_file(Append=True)` on existing files (up to 256 KB) to catch split secrets written into the same file. Full cross-file / cross-turn taint tracking is not yet implemented.
+- **Advanced obfuscation**: Bash ANSI-C hex/octal escapes (`$'\x72\x6d'`), `base64 -d`, `xxd -r`, `openssl base64 -d`, `rev`, and `gzip -d`/`zcat` piped into a shell are now caught, alongside `VAR=val` tracking, `cd` tracking, subshells, `eval`, `xargs`, `find -exec`, and `echo`/`printf | sh`. Environment variables set outside the checked command string or multi-layer custom encodings can still bypass static checks.
 - **Hook coverage**: The Antigravity adapter maps only the 4 captured tools (`run_command`, `read_file`, `write_file`, `edit_file`). Other tools return `force_ask` when intercepted. Work done inside MCP servers, subagents in other workspaces without `hooks.json`, or direct user terminals bypasses workspace hooks.
 - **Workspace hook fail-open**: Per Antigravity's `hooks.md`, user/workspace `PreToolUse` hooks **fail open** if the hook crashes with a non-zero exit code, emits invalid JSON, or times out. AgentGuard uses an internal timeout and catch-all wrapper to exit `0` with `force_ask`, but cannot guard against being killed externally or a missing Python binary.
 - **Offline package list (`AG-008`)**: Unknown packages return `ASK`, not `BLOCK`, and legitimate niche packages will trigger `ASK`.

@@ -22,6 +22,12 @@ from agentguard.parser import CommandSegment, ParseError, parse_command, unwrap_
 from agentguard.paths import normalize_slash_lower, resolve_path
 from agentguard.rules import ALL_RULES, RULES_BY_ID
 from agentguard.rules.base import Rule, RuleContext
+from agentguard.script_inspector import (
+    extract_package_json_script,
+    extract_script_file,
+    inspect_python_script,
+    read_shell_script_lines,
+)
 
 _MAX_NESTING_DEPTH = 6
 _ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -229,6 +235,7 @@ def _apply_shell_rules(
     config: GuardConfig,
     allowlist: ProjectAllowlist,
     env_vars: Optional[dict[str, str]] = None,
+    visited_scripts: Optional[set[str]] = None,
 ) -> None:
     if depth > _MAX_NESTING_DEPTH:
         matches.append(
@@ -241,6 +248,8 @@ def _apply_shell_rules(
             )
         )
         return
+
+    seen_scripts = visited_scripts if visited_scripts is not None else set()
 
     vars_map = dict(env_vars) if env_vars is not None else {}
     current_cwd = resolve_path(action.cwd, project_root) if action.cwd else project_root
@@ -397,7 +406,79 @@ def _apply_shell_rules(
                     config,
                     allowlist,
                     vars_map,
+                    seen_scripts,
                 )
+
+            # Inspect `npm run <script>` / `yarn <script>` / `pnpm run <script>` from package.json
+            pkg_script = extract_package_json_script(eval_seg.tokens, current_cwd)
+            if pkg_script is not None:
+                ps_cmd, ps_shell = pkg_script
+                _apply_shell_rules(
+                    ps_cmd,
+                    ps_shell,
+                    project_root,
+                    action,
+                    rules,
+                    depth + 1,
+                    matches,
+                    config,
+                    allowlist,
+                    vars_map,
+                    seen_scripts,
+                )
+
+            # Statically inspect local script files (`.sh`, `.ps1`, `.py`) without executing them
+            script_info = extract_script_file(eval_seg.tokens, current_cwd)
+            if script_info is not None:
+                s_kind, s_path, s_shell = script_info
+                s_key = str(s_path).lower()
+                if s_key not in seen_scripts:
+                    seen_scripts.add(s_key)
+                    if s_kind == "shell":
+                        lines = read_shell_script_lines(s_path)
+                        if lines:
+                            for line in lines[:200]:
+                                try:
+                                    _apply_shell_rules(
+                                        line,
+                                        s_shell,
+                                        project_root,
+                                        action,
+                                        rules,
+                                        depth + 1,
+                                        matches,
+                                        config,
+                                        allowlist,
+                                        vars_map,
+                                        seen_scripts,
+                                    )
+                                except ParseError:
+                                    continue
+                    elif s_kind == "python":
+                        py_hits, py_cmds = inspect_python_script(s_path, project_root)
+                        for hit in py_hits:
+                            adjusted = _apply_config_to_match(
+                                hit, config, allowlist, segment=eval_seg, project_root=project_root
+                            )
+                            if adjusted is not None:
+                                matches.append(adjusted)
+                        for py_cmd in py_cmds:
+                            try:
+                                _apply_shell_rules(
+                                    py_cmd,
+                                    "bash",
+                                    project_root,
+                                    action,
+                                    rules,
+                                    depth + 1,
+                                    matches,
+                                    config,
+                                    allowlist,
+                                    vars_map,
+                                    seen_scripts,
+                                )
+                            except ParseError:
+                                continue
 
 
 def _finalize_decision(
