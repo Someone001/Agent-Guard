@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Iterable, Optional
 
+from agentguard.config import GuardConfig, ProjectAllowlist
+from agentguard.logger import DecisionLogger
 from agentguard.models import (
     Action,
     Decision,
@@ -16,8 +18,8 @@ from agentguard.models import (
     ShellCommand,
     Verdict,
 )
-from agentguard.parser import CommandSegment, ParseError, Pipeline, parse_command, unwrap_nested_command
-from agentguard.paths import resolve_path
+from agentguard.parser import CommandSegment, ParseError, parse_command, unwrap_nested_command
+from agentguard.paths import normalize_slash_lower, resolve_path
 from agentguard.rules import ALL_RULES, RULES_BY_ID
 from agentguard.rules.base import Rule, RuleContext
 
@@ -85,6 +87,84 @@ def _extract_xargs_command(seg: CommandSegment, prev_seg: Optional[CommandSegmen
     return " ".join(inner_parts), seg.shell
 
 
+def _is_segment_allowlisted(seg: CommandSegment, allowlist: ProjectAllowlist) -> bool:
+    """Exact segment-level allowlist match (never a prefix match on the whole chain)."""
+    if not allowlist.commands:
+        return False
+    norm_raw = " ".join(seg.raw.strip().split()).lower()
+    for entry in allowlist.commands:
+        norm_entry = " ".join(entry.strip().split()).lower()
+        if norm_raw == norm_entry:
+            return True
+    return False
+
+
+def _is_path_allowlisted(raw_path: str, project_root: Path, allowlist: ProjectAllowlist) -> bool:
+    if not allowlist.paths:
+        return False
+    norm_target = normalize_slash_lower(str(resolve_path(raw_path, project_root)))
+    for entry in allowlist.paths:
+        norm_entry = normalize_slash_lower(str(resolve_path(entry, project_root)))
+        if norm_target == norm_entry:
+            return True
+    return False
+
+
+def _is_unoverridable(rule_id: str) -> bool:
+    if rule_id == "AG-010":
+        return True
+    rule = RULES_BY_ID.get(rule_id)
+    return bool(rule and rule.unoverridable)
+
+
+def _apply_config_to_match(
+    hit: RuleMatch,
+    config: GuardConfig,
+    allowlist: ProjectAllowlist,
+    *,
+    segment: Optional[CommandSegment] = None,
+    action_path: Optional[str] = None,
+    project_root: Path,
+) -> Optional[RuleMatch]:
+    """Apply user config verdicts and segment/path allowlist.
+
+    AG-010 is NEVER overridden or allowlisted.
+    """
+    if _is_unoverridable(hit.rule_id):
+        return RuleMatch(
+            rule_id=hit.rule_id,
+            verdict=Verdict.BLOCK,
+            reason=hit.reason,
+            alternative=hit.alternative,
+            segment=hit.segment,
+        )
+
+    # Rule-level allowlist
+    if hit.rule_id in allowlist.rules:
+        return None
+
+    # Exact segment-level allowlist (never allows a chained dangerous segment)
+    if segment is not None and _is_segment_allowlisted(segment, allowlist):
+        return None
+
+    # Exact path allowlist for file actions
+    if action_path is not None and _is_path_allowlisted(action_path, project_root, allowlist):
+        return None
+
+    configured = config.effective_verdict_for(hit.rule_id, hit.verdict)
+    if configured == Verdict.ALLOW:
+        return None
+    if configured == hit.verdict:
+        return hit
+    return RuleMatch(
+        rule_id=hit.rule_id,
+        verdict=configured,
+        reason=hit.reason,
+        alternative=hit.alternative,
+        segment=hit.segment,
+    )
+
+
 def _apply_shell_rules(
     command: str,
     shell: str,
@@ -93,6 +173,8 @@ def _apply_shell_rules(
     rules: tuple[Rule, ...],
     depth: int,
     matches: list[RuleMatch],
+    config: GuardConfig,
+    allowlist: ProjectAllowlist,
     env_vars: Optional[dict[str, str]] = None,
 ) -> None:
     if depth > _MAX_NESTING_DEPTH:
@@ -171,7 +253,12 @@ def _apply_shell_rules(
                         )
                     )
                     continue
-                matches.extend(hits)
+                for hit in hits:
+                    adjusted = _apply_config_to_match(
+                        hit, config, allowlist, segment=eval_seg, project_root=project_root
+                    )
+                    if adjusted is not None:
+                        matches.append(adjusted)
 
             # Inspect `xargs <cmd>` with literal piped args (e.g. `echo ~ | xargs rm -rf`)
             prev_seg = pipeline.segments[seg_idx - 1] if seg_idx > 0 else None
@@ -186,6 +273,8 @@ def _apply_shell_rules(
                     rules,
                     depth + 1,
                     matches,
+                    config,
+                    allowlist,
                     vars_map,
                 )
 
@@ -201,6 +290,8 @@ def _apply_shell_rules(
                         rules,
                         depth + 1,
                         matches,
+                        config,
+                        allowlist,
                         vars_map,
                     )
 
@@ -216,8 +307,57 @@ def _apply_shell_rules(
                     rules,
                     depth + 1,
                     matches,
+                    config,
+                    allowlist,
                     vars_map,
                 )
+
+
+def _finalize_decision(
+    matches: list[RuleMatch],
+    audit_mode: bool,
+) -> Decision:
+    if not matches:
+        return Decision(
+            verdict=Verdict.ALLOW,
+            rule_id=None,
+            reason="Allowed: no safety rule matched.",
+            audit_mode=audit_mode,
+        )
+
+    top = max(matches, key=lambda m: m.verdict)
+
+    # AG-010 stays BLOCK in EVERY mode, including audit mode.
+    if _is_unoverridable(top.rule_id):
+        return Decision(
+            verdict=Verdict.BLOCK,
+            rule_id=top.rule_id,
+            reason=top.reason,
+            alternative=top.alternative,
+            matches=tuple(matches),
+            audit_mode=audit_mode,
+            original_verdict=Verdict.BLOCK if audit_mode else None,
+        )
+
+    if audit_mode and top.verdict != Verdict.ALLOW:
+        return Decision(
+            verdict=Verdict.ALLOW,
+            rule_id=top.rule_id,
+            reason=f"[AUDIT] Would {top.verdict.name}: {top.reason}",
+            alternative=top.alternative,
+            matches=tuple(matches),
+            audit_mode=True,
+            original_verdict=top.verdict,
+        )
+
+    return Decision(
+        verdict=top.verdict,
+        rule_id=top.rule_id,
+        reason=top.reason,
+        alternative=top.alternative,
+        matches=tuple(matches),
+        audit_mode=audit_mode,
+    )
 
 
 def check(
@@ -225,14 +365,22 @@ def check(
     project_root: str | Path,
     *,
     rules: Optional[Iterable[Rule]] = None,
+    config: Optional[GuardConfig] = None,
+    audit: Optional[bool] = None,
+    logger: Optional[DecisionLogger] = None,
 ) -> Decision:
     """Evaluate an action against AgentGuard rules without executing anything.
 
     Always fails safe to ASK on parse errors or unexpected internal exceptions.
+    AG-010 always returns BLOCK regardless of config, allowlist, or audit mode.
     """
+    cfg = config if config is not None else GuardConfig()
+    effective_audit = bool(audit) if audit is not None else cfg.audit_mode
+
     try:
         root = Path(project_root).resolve(strict=False)
         active_rules = tuple(rules) if rules is not None else ALL_RULES
+        allowlist = cfg.get_allowlist(root)
         matches: list[RuleMatch] = []
 
         if isinstance(action, ShellCommand):
@@ -245,15 +393,26 @@ def check(
                     active_rules,
                     depth=0,
                     matches=matches,
+                    config=cfg,
+                    allowlist=allowlist,
                 )
             except ParseError as exc:
-                return Decision(
-                    verdict=Verdict.ASK,
+                decision = Decision(
+                    verdict=Verdict.ALLOW if effective_audit else Verdict.ASK,
                     rule_id="AG-PARSE",
-                    reason=f"Could not parse command safely: {exc}",
+                    reason=(
+                        f"[AUDIT] Would ASK: Could not parse command safely: {exc}"
+                        if effective_audit
+                        else f"Could not parse command safely: {exc}"
+                    ),
                     alternative="Rewrite the command using simpler bash or PowerShell syntax.",
                     matches=tuple(matches),
+                    audit_mode=effective_audit,
+                    original_verdict=Verdict.ASK if effective_audit else None,
                 )
+                if logger is not None:
+                    logger.log(action, root, decision)
+                return decision
         elif isinstance(action, (FileRead, FileWrite, FileDelete)):
             ctx = RuleContext(project_root=root, action=action)
             for rule in active_rules:
@@ -268,37 +427,36 @@ def check(
                         )
                     )
                     continue
-                matches.extend(hits)
+                for hit in hits:
+                    adjusted = _apply_config_to_match(
+                        hit, cfg, allowlist, action_path=action.path, project_root=root
+                    )
+                    if adjusted is not None:
+                        matches.append(adjusted)
         else:
-            return Decision(
+            decision = Decision(
                 verdict=Verdict.ASK,
                 rule_id="AG-ERROR",
                 reason=f"Unsupported action type: {type(action).__name__}",
+                audit_mode=effective_audit,
             )
+            if logger is not None:
+                logger.log(action, root, decision)
+            return decision
 
-        if not matches:
-            return Decision(
-                verdict=Verdict.ALLOW,
-                rule_id=None,
-                reason="Allowed: no safety rule matched.",
-            )
-
-        # Pick the highest-severity match (BLOCK > ASK > ALLOW)
-        top = max(matches, key=lambda m: m.verdict)
-        return Decision(
-            verdict=top.verdict,
-            rule_id=top.rule_id,
-            reason=top.reason,
-            alternative=top.alternative,
-            matches=tuple(matches),
-        )
+        decision = _finalize_decision(matches, audit_mode=effective_audit)
     except Exception as exc:
         # Global fail-safe: guard errors never fail open
-        return Decision(
+        decision = Decision(
             verdict=Verdict.ASK,
             rule_id="AG-ERROR",
             reason=f"AgentGuard encountered an unexpected error: {exc}",
+            audit_mode=effective_audit,
         )
+
+    if logger is not None:
+        logger.log(action, project_root, decision)
+    return decision
 
 
 __all__ = ["check", "RULES_BY_ID"]
