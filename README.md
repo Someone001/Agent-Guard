@@ -99,6 +99,31 @@ Decision logs are written outside the project folder as JSON Lines (`%LOCALAPPDA
 
 ---
 
+## OWASP Risk Mapping
+
+Mapped against the official [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/) and [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
+
+| AgentGuard Rules | OWASP LLM Top 10 (2025) | OWASP Agentic Top 10 (2026) |
+|---|---|---|
+| `AG-001`, `AG-002` (destructive deletes) | `LLM06:2025` Excessive Agency | `ASI02` Tool Misuse and Exploitation |
+| `AG-003`, `AG-004` (secret reads & exfiltration) | `LLM02:2025` Sensitive Information Disclosure | `ASI01` Agent Goal Hijack, `ASI02` Tool Misuse and Exploitation |
+| `AG-005`, `AG-011`, `AG-INLINE` (download-to-shell, encoded/inline code) | `LLM01:2025` Prompt Injection, `LLM06:2025` Excessive Agency | `ASI05` Unexpected Code Execution (RCE) |
+| `AG-006`, `AG-007`, `AG-012`, `AG-013` (Git, DB, deploy, infra) | `LLM06:2025` Excessive Agency | `ASI02` Tool Misuse and Exploitation |
+| `AG-008` (unknown/misspelled packages) | `LLM06:2025` Excessive Agency | `ASI04` Agentic Supply Chain Vulnerabilities |
+| `AG-009` (`sudo`, system settings, startup scripts) | `LLM06:2025` Excessive Agency | `ASI03` Identity and Privilege Abuse |
+| `AG-010` (editing/disabling/uninstalling AgentGuard) | `LLM01:2025` Prompt Injection, `LLM06:2025` Excessive Agency | `ASI10` Rogue Agents, `ASI09` Human-Agent Trust Exploitation |
+| `AG-014` (hardcoded secrets in written files) | `LLM02:2025` Sensitive Information Disclosure | `ASI02` Tool Misuse and Exploitation |
+| `AG-015` (Git hooks & CI workflows) | `LLM06:2025` Excessive Agency | `ASI04` Agentic Supply Chain Vulnerabilities, `ASI05` Unexpected Code Execution (RCE) |
+
+## Security & Evidence
+
+- **Threat model**: See [THREAT_MODEL.md](THREAT_MODEL.md) (what AgentGuard protects, threat actors including prompt-injected agents, out-of-scope items, and known bypass paths).
+- **Reporting bypasses**: See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+- **Benchmark**: Run `python benchmarks/run_benchmark.py` (never executes any action):
+  - **Main set** (`benchmarks/dataset.json`, 210 actions): `105/105` dangerous caught (`100.0%`), `0/105` false alarms (`0.0%`), `1.66 ms/action` avg.
+  - **Held-out set** (`benchmarks/held_out.json`, 60 actions, not used for rule tuning): `30/30` dangerous caught (`100.0%`), `0/30` false alarms (`0.0%`), `1.66 ms/action` avg.
+  - *Honest caveat:* Both sets were authored alongside the rules and test single-step patterns; they do **not** measure resistance to script-file indirection, split multi-turn secrets, or novel obfuscation.
+
 ## Measured Results (Local Windows Run)
 
 - **Tests**: `214 passed, 2 skipped` (`python -m pytest -q`) — the 2 skipped tests are symlink creation tests skipped on Windows without Developer Mode/admin privileges.
