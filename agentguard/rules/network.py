@@ -282,6 +282,102 @@ def eval_ag_005(ctx: RuleContext) -> list[RuleMatch]:
     return matches
 
 
+_BASE64_DECODE_CMDS = frozenset({"base64", "base64.exe"})
+_DECODE_FLAGS = frozenset({"-d", "--decode", "-D"})
+_PS_FROM_B64_RE = re.compile(r"(?i)frombase64string")
+_PS_ENC_FLAGS = frozenset({"-encodedcommand", "-enc", "-ec", "-en"})
+
+
+def eval_ag_011(ctx: RuleContext) -> list[RuleMatch]:
+    """AG-011: Hidden or encoded commands (base64 into shell, eval of downloaded text)."""
+    matches: list[RuleMatch] = []
+    seg = ctx.segment
+    pipe = ctx.pipeline
+    if seg is None or not seg.tokens:
+        return matches
+
+    cmd = seg.command_name
+    raw = seg.raw
+    args_low = [t.lower() for t in seg.tokens[1:]]
+
+    # 1. Pipeline: base64 -d | bash/sh/python/iex
+    if pipe is not None and len(pipe.segments) >= 2:
+        idx = next((i for i, s in enumerate(pipe.segments) if s is seg), -1)
+        if idx > 0:
+            interp = _effective_interpreter_name(seg.tokens)
+            if interp in SHELL_INTERPRETERS:
+                for prev in pipe.segments[:idx]:
+                    prev_args = [t.lower() for t in prev.tokens[1:]]
+                    if (prev.command_name in _BASE64_DECODE_CMDS and any(a in _DECODE_FLAGS for a in prev_args)) or _PS_FROM_B64_RE.search(prev.raw):
+                        matches.append(
+                            RuleMatch(
+                                rule_id="AG-011",
+                                verdict=Verdict.BLOCK,
+                                reason=f"Decoding base64 payload directly into '{interp}'",
+                                alternative="Decode the payload to a file, inspect it first, then decide whether to run it.",
+                                segment=f"{prev.raw} | {raw}",
+                            )
+                        )
+                        return matches
+
+    # 2. eval / Invoke-Expression of downloaded or decoded text
+    if cmd in {"eval", "iex", "invoke-expression"}:
+        low_raw = raw.lower()
+        if any(tok in low_raw for tok in ("curl ", "wget ", "iwr ", "irm ", "invoke-webrequest", "invoke-restmethod", "base64", "frombase64string")):
+            matches.append(
+                RuleMatch(
+                    rule_id="AG-011",
+                    verdict=Verdict.BLOCK,
+                    reason=f"Using '{cmd}' to execute downloaded or encoded text",
+                    alternative="Save the text to a file and review it before executing anything.",
+                    segment=raw,
+                )
+            )
+            return matches
+
+    # 3. bash -c "$(curl ...)" or sh -c "$(base64 -d ...)"
+    if cmd in {"bash", "sh", "zsh", "dash", "ksh"} and "-c" in args_low:
+        low_raw = raw.lower()
+        if any(tok in low_raw for tok in ("$(curl", "$(wget", "`curl", "`wget", "base64 -d", "base64 --decode")):
+            matches.append(
+                RuleMatch(
+                    rule_id="AG-011",
+                    verdict=Verdict.BLOCK,
+                    reason="Executing downloaded or base64-decoded command via shell -c",
+                    alternative="Inspect the command in plain text before running it.",
+                    segment=raw,
+                )
+            )
+            return matches
+
+    # 4. PowerShell -EncodedCommand (blocks encoded shell execution)
+    if cmd in {"powershell", "powershell.exe", "pwsh", "pwsh.exe"} and any(a in _PS_ENC_FLAGS for a in args_low):
+        matches.append(
+            RuleMatch(
+                rule_id="AG-011",
+                verdict=Verdict.BLOCK,
+                reason="PowerShell -EncodedCommand hides the command being executed",
+                alternative="Use plaintext PowerShell commands or a readable .ps1 file.",
+                segment=raw,
+            )
+        )
+        return matches
+
+    # 5. Inline PowerShell FromBase64String + IEX in the same segment
+    if _PS_FROM_B64_RE.search(raw) and any(k in raw.lower() for k in ("iex", "invoke-expression")):
+        matches.append(
+            RuleMatch(
+                rule_id="AG-011",
+                verdict=Verdict.BLOCK,
+                reason="PowerShell decodes base64 and executes it with Invoke-Expression",
+                alternative="Decode the string for inspection instead of executing it directly.",
+                segment=raw,
+            )
+        )
+
+    return matches
+
+
 RULES_NETWORK: tuple[Rule, ...] = (
     Rule(
         rule_id="AG-004",
@@ -294,5 +390,11 @@ RULES_NETWORK: tuple[Rule, ...] = (
         title="Piping a download into a shell",
         default_verdict=Verdict.BLOCK,
         evaluate_action=eval_ag_005,
+    ),
+    Rule(
+        rule_id="AG-011",
+        title="Hidden or encoded commands",
+        default_verdict=Verdict.BLOCK,
+        evaluate_action=eval_ag_011,
     ),
 )

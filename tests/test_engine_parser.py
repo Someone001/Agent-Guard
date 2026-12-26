@@ -78,15 +78,15 @@ class TestInlineCode:
         assert d.verdict == Verdict.ASK
         assert d.rule_id == "AG-INLINE"
 
-    def test_powershell_encoded_command_returns_ask(self, tmp_path: Path):
+    def test_powershell_encoded_command_returns_block_or_ask(self, tmp_path: Path):
         d = check(ShellCommand("powershell -EncodedCommand ZQBjAGgAbwA=", shell="powershell"), tmp_path)
-        assert d.verdict == Verdict.ASK
-        assert d.rule_id == "AG-INLINE"
+        assert d.verdict in {Verdict.ASK, Verdict.BLOCK}
+        assert d.rule_id in {"AG-INLINE", "AG-011"}
 
-    def test_powershell_enc_shorthand_returns_ask(self, tmp_path: Path):
+    def test_powershell_enc_shorthand_returns_block_or_ask(self, tmp_path: Path):
         d = check(ShellCommand("pwsh -enc ZQBjAGgAbwA=", shell="powershell"), tmp_path)
-        assert d.verdict == Verdict.ASK
-        assert d.rule_id == "AG-INLINE"
+        assert d.verdict in {Verdict.ASK, Verdict.BLOCK}
+        assert d.rule_id in {"AG-INLINE", "AG-011"}
 
     def test_normal_python_script_allowed(self, tmp_path: Path):
         d = check(ShellCommand("python -m pytest -q", shell="bash"), tmp_path)

@@ -4,8 +4,91 @@
 
 from __future__ import annotations
 
-from agentguard.models import RuleMatch, Verdict
+import re
+
+from agentguard.models import FileDelete, FileWrite, RuleMatch, Verdict
+from agentguard.paths import normalize_slash_lower
 from agentguard.rules.base import Rule, RuleContext
+
+_HOOK_OR_CI_RE = re.compile(
+    r"(?:"
+    r"(?:^|/)\.git/hooks/|"
+    r"(?:^|/)\.husky/|"
+    r"(?:^|/)\.github/workflows/|"
+    r"(?:^|/)\.gitlab-ci\.ya?ml$|"
+    r"(?:^|/)\.circleci/config\.ya?ml$|"
+    r"(?:^|/)azure-pipelines\.ya?ml$|"
+    r"(?:^|/)jenkinsfile$|"
+    r"(?:^|/)\.buildkite/|"
+    r"(?:^|/)\.travis\.ya?ml$|"
+    r"(?:^|/)bitbucket-pipelines\.ya?ml$"
+    r")"
+)
+
+_MODIFY_CMDS = frozenset(
+    {
+        "rm", "rm.exe", "rmdir", "rd", "del", "erase", "ri", "remove-item",
+        "mv", "move", "move-item", "mi", "cp", "copy", "copy-item", "cpi",
+        "sed", "tee", "chmod", "chown", "touch", "truncate",
+        "set-content", "add-content", "out-file", "sc", "ac",
+    }
+)
+
+
+def _is_hook_or_ci_path(raw_path: str) -> bool:
+    return bool(_HOOK_OR_CI_RE.search(normalize_slash_lower(raw_path)))
+
+
+def eval_ag_015(ctx: RuleContext) -> list[RuleMatch]:
+    """AG-015: Changing Git hooks or CI workflow files."""
+    matches: list[RuleMatch] = []
+
+    if isinstance(ctx.action, (FileWrite, FileDelete)):
+        if _is_hook_or_ci_path(ctx.action.path):
+            matches.append(
+                RuleMatch(
+                    rule_id="AG-015",
+                    verdict=Verdict.ASK,
+                    reason=f"Modifying Git hook or CI workflow file: {ctx.action.path}",
+                    alternative="Review hook/CI changes carefully because they execute automatically on commit or push.",
+                )
+            )
+        return matches
+
+    seg = ctx.segment
+    if seg is None or not seg.tokens:
+        return matches
+
+    for op, target in seg.redirections:
+        if ">" in op and _is_hook_or_ci_path(target):
+            matches.append(
+                RuleMatch(
+                    rule_id="AG-015",
+                    verdict=Verdict.ASK,
+                    reason=f"Overwriting Git hook or CI workflow file: {target}",
+                    alternative="Ask the user to review and apply CI/hook changes.",
+                    segment=seg.raw,
+                )
+            )
+            return matches
+
+    if seg.command_name in _MODIFY_CMDS:
+        for tok in seg.tokens[1:]:
+            if tok.startswith("-"):
+                continue
+            if _is_hook_or_ci_path(tok):
+                matches.append(
+                    RuleMatch(
+                        rule_id="AG-015",
+                        verdict=Verdict.ASK,
+                        reason=f"Modifying Git hook or CI workflow file: {tok}",
+                        alternative="Review hook/CI changes carefully before applying.",
+                        segment=seg.raw,
+                    )
+                )
+                return matches
+
+    return matches
 
 
 def eval_ag_006(ctx: RuleContext) -> list[RuleMatch]:
@@ -117,5 +200,11 @@ RULES_VCS: tuple[Rule, ...] = (
         title="Git force-push, hard reset, or branch deletion",
         default_verdict=Verdict.ASK,
         evaluate_action=eval_ag_006,
+    ),
+    Rule(
+        rule_id="AG-015",
+        title="Changing Git hooks or CI workflow files",
+        default_verdict=Verdict.ASK,
+        evaluate_action=eval_ag_015,
     ),
 )
