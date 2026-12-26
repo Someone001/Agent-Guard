@@ -21,6 +21,27 @@ python -m agentguard check --project . delete "../outside.txt"
 python -m agentguard check --project . --audit --json shell "npm publish"
 ```
 
+### Antigravity Hook Installation (Per-Project Only)
+```bash
+agentguard install "path/to/my project"    # Adds AgentGuard to <project>/.agents/hooks.json (enforce mode)
+agentguard doctor "path/to/my project"     # Verifies hooks.json, adapter, mode, and runs a smoke test
+agentguard uninstall "path/to/my project"  # Removes only AgentGuard's entry, preserving other hooks
+```
+- Never installs globally. Existing hooks in `.agents/hooks.json` are preserved; corrupt JSON is never overwritten.
+- `AG-010` blocks the agent from running `agentguard uninstall` or `python -m agentguard uninstall`.
+
+### Enabling Audit Mode (User Only)
+New installs always start in **enforce mode**. Only the user can enable **audit mode** (logs decisions while allowing non-`AG-010` actions; `AG-010` stays `BLOCK`):
+1. **User YAML config** (must live **outside** the project folder, e.g. `%APPDATA%\agentguard\config.yaml` on Windows or `~/.config/agentguard/config.yaml` on POSIX):
+   ```yaml
+   audit: true
+   ```
+2. **CLI flag** for one-off checks:
+   ```bash
+   python -m agentguard check --project . --audit shell "npm publish"
+   ```
+Files inside the project folder can never enable audit mode or change verdicts.
+
 ### Configuration & Logging
 - Default config lives **outside** the project folder (`%APPDATA%\agentguard\config.yaml` on Windows, `~/.config/agentguard/config.yaml` on POSIX).
 - Default JSONL decision log lives **outside** the project folder (`%LOCALAPPDATA%\agentguard\decisions.jsonl` on Windows, `~/.local/state/agentguard/decisions.jsonl` on POSIX) with secrets masked.

@@ -125,17 +125,37 @@ def eval_ag_010(ctx: RuleContext) -> list[RuleMatch]:
                 )
                 return matches
 
-    # Running agentguard CLI with --audit directly from the agent
-    if cmd in {"agentguard", "agentguard.exe"} and any(t.lower() == "--audit" for t in seg.tokens[1:]):
-        matches.append(
-            RuleMatch(
-                rule_id="AG-010",
-                verdict=Verdict.BLOCK,
-                reason="Agent cannot invoke AgentGuard in --audit mode",
-                alternative="Only the user should enable audit mode.",
-                segment=raw,
+    # Running agentguard CLI with --audit or uninstall directly from the agent
+    is_agentguard_cli = cmd in {"agentguard", "agentguard.exe"} or (
+        cmd in {"python", "python3", "py", "python.exe", "python3.exe"}
+        and len(seg.tokens) >= 3
+        and seg.tokens[1] == "-m"
+        and seg.tokens[2].lower() == "agentguard"
+    )
+    if is_agentguard_cli:
+        args_low = [t.lower() for t in seg.tokens[1:]]
+        if "--audit" in args_low:
+            matches.append(
+                RuleMatch(
+                    rule_id="AG-010",
+                    verdict=Verdict.BLOCK,
+                    reason="Agent cannot invoke AgentGuard in --audit mode",
+                    alternative="Only the user should enable audit mode.",
+                    segment=raw,
+                )
             )
-        )
+            return matches
+        if "uninstall" in args_low:
+            matches.append(
+                RuleMatch(
+                    rule_id="AG-010",
+                    verdict=Verdict.BLOCK,
+                    reason="Agent cannot uninstall AgentGuard hooks",
+                    alternative="Ask the user to run 'agentguard uninstall <project>' directly.",
+                    segment=raw,
+                )
+            )
+            return matches
 
     return matches
 

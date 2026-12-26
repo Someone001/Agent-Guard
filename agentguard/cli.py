@@ -13,6 +13,7 @@ from typing import Optional, Sequence
 
 from agentguard.config import default_log_path, load_config
 from agentguard.engine import check
+from agentguard.installer import install_hook, run_doctor, uninstall_hook
 from agentguard.logger import DecisionLogger
 from agentguard.models import Action, FileDelete, FileRead, FileWrite, ShellCommand, Verdict
 
@@ -20,9 +21,18 @@ from agentguard.models import Action, FileDelete, FileRead, FileWrite, ShellComm
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentguard",
-        description="AgentGuard Stage 1: inspect AI coding agent actions without executing them.",
+        description="AgentGuard: inspect AI coding agent actions and manage per-project hooks.",
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    p_inst = sub.add_parser("install", help="Install the Antigravity PreToolUse hook into a project (enforce mode).")
+    p_inst.add_argument("project", help="Path to the project root directory (never installs globally).")
+
+    p_uninst = sub.add_parser("uninstall", help="Remove AgentGuard's hook entry from a project's .agents/hooks.json.")
+    p_uninst.add_argument("project", help="Path to the project root directory.")
+
+    p_doc = sub.add_parser("doctor", help="Verify AgentGuard hook setup for a project.")
+    p_doc.add_argument("project", nargs="?", default=".", help="Path to the project root directory.")
 
     chk = sub.add_parser("check", help="Explain the safety decision for an action without running it.")
     chk.add_argument("--project", default=".", help="Path to the project root directory.")
@@ -67,6 +77,22 @@ def _build_action(args: argparse.Namespace) -> Action:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.subcommand == "install":
+        ok, msg = install_hook(args.project)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+
+    if args.subcommand == "uninstall":
+        ok, msg = uninstall_hook(args.project)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+
+    if args.subcommand == "doctor":
+        ok, lines = run_doctor(args.project)
+        for line in lines:
+            print(line)
+        return 0 if ok else 1
 
     project_root = Path(args.project).resolve(strict=False)
     config = load_config(args.config, project_root=project_root)
