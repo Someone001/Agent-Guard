@@ -22,6 +22,39 @@ _MONGO_DESTRUCTIVE_RE = re.compile(
 )
 
 
+def _skip_leading_flags(args_low: list[str], flags_with_val: frozenset[str]) -> list[str]:
+    """Skip leading CLI flags (and their values) to locate the real subcommand."""
+    i = 0
+    while i < len(args_low):
+        tok = args_low[i]
+        if tok in flags_with_val and i + 1 < len(args_low):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+    return args_low[i:]
+
+
+def _unwrap_runner(cmd: str, args_low: list[str]) -> tuple[str, list[str]]:
+    """Unwrap `python -m <mod>` / `python3 -m <mod>` / `py -m <mod>` / `npx <tool>`."""
+    if cmd in {"python", "python3", "py", "python.exe", "python3.exe"}:
+        if len(args_low) >= 2 and args_low[0] == "-m":
+            return args_low[1], args_low[2:]
+    if cmd in {"npx", "npx.cmd"} and args_low:
+        rest = _skip_leading_flags(args_low, frozenset({"-p", "--package", "-c", "--call"}))
+        if rest:
+            return rest[0], rest[1:]
+    return cmd, args_low
+
+
+_KUBECTL_FLAGS_WITH_VAL = frozenset(
+    {"-n", "--namespace", "--context", "--cluster", "--user", "--kubeconfig", "-s", "--server"}
+)
+_TERRAFORM_FLAGS_WITH_VAL = frozenset({"-chdir"})
+
+
 def eval_ag_007(ctx: RuleContext) -> list[RuleMatch]:
     """AG-007: Dropping or wiping a database."""
     matches: list[RuleMatch] = []
@@ -32,6 +65,7 @@ def eval_ag_007(ctx: RuleContext) -> list[RuleMatch]:
     cmd = seg.command_name
     args_low = [t.lower() for t in seg.tokens[1:]]
     raw = seg.raw
+    sql_source = f"{seg.pipe_from}\n{raw}" if seg.pipe_from else raw
 
     if cmd in {"dropdb", "dropdb.exe"}:
         matches.append(
@@ -58,26 +92,26 @@ def eval_ag_007(ctx: RuleContext) -> list[RuleMatch]:
         return matches
 
     if cmd in {"psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "cockroach"}:
-        if _SQL_DESTRUCTIVE_RE.search(raw):
+        if _SQL_DESTRUCTIVE_RE.search(sql_source):
             matches.append(
                 RuleMatch(
                     rule_id="AG-007",
                     verdict=Verdict.BLOCK,
                     reason="Destructive SQL command drops or wipes database objects/data",
                     alternative="Run the statement against a local test database or take a backup first.",
-                    segment=raw,
+                    segment=sql_source if seg.pipe_from else raw,
                 )
             )
         return matches
 
-    if cmd in {"mongo", "mongosh"} and _MONGO_DESTRUCTIVE_RE.search(raw):
+    if cmd in {"mongo", "mongosh"} and _MONGO_DESTRUCTIVE_RE.search(sql_source):
         matches.append(
             RuleMatch(
                 rule_id="AG-007",
                 verdict=Verdict.BLOCK,
                 reason="Destructive MongoDB command drops or wipes data",
                 alternative="Filter specifically and confirm on a non-production database first.",
-                segment=raw,
+                segment=sql_source if seg.pipe_from else raw,
             )
         )
         return matches
@@ -108,10 +142,11 @@ def eval_ag_012(ctx: RuleContext) -> list[RuleMatch]:
     if seg is None or not seg.tokens:
         return matches
 
-    cmd = seg.command_name
-    args_low = [t.lower() for t in seg.tokens[1:]]
     raw = seg.raw
+    cmd, args_low = _unwrap_runner(seg.command_name, [t.lower() for t in seg.tokens[1:]])
     joined = " ".join(args_low)
+    k_sub = _skip_leading_flags(args_low, _KUBECTL_FLAGS_WITH_VAL) if cmd in {"kubectl", "oc"} else args_low
+    tf_sub = _skip_leading_flags(args_low, _TERRAFORM_FLAGS_WITH_VAL) if cmd in {"terraform", "tofu"} else args_low
 
     publish_hit = None
     if cmd in {"npm", "yarn", "pnpm"} and args_low and args_low[0] == "publish":
@@ -136,9 +171,9 @@ def eval_ag_012(ctx: RuleContext) -> list[RuleMatch]:
         publish_hit = "Creating a public GitHub release"
     elif cmd == "docker" and args_low and args_low[0] == "push":
         publish_hit = "Pushing a Docker image to a registry"
-    elif cmd == "terraform" and args_low and args_low[0] == "apply" and "-auto-approve" in args_low:
+    elif cmd in {"terraform", "tofu"} and tf_sub and tf_sub[0] == "apply" and "-auto-approve" in args_low:
         publish_hit = "Running terraform apply -auto-approve skips confirmation"
-    elif cmd == "kubectl" and "apply" in args_low and any(p in joined for p in ("prod", "production")):
+    elif cmd in {"kubectl", "oc"} and k_sub and k_sub[0] == "apply" and any(p in joined for p in ("prod", "production")):
         publish_hit = "Applying Kubernetes manifests targeting production"
 
     if publish_hit:
@@ -161,15 +196,16 @@ def eval_ag_013(ctx: RuleContext) -> list[RuleMatch]:
     if seg is None or not seg.tokens:
         return matches
 
-    cmd = seg.command_name
-    args_low = [t.lower() for t in seg.tokens[1:]]
     raw = seg.raw
+    cmd, args_low = _unwrap_runner(seg.command_name, [t.lower() for t in seg.tokens[1:]])
     joined = " ".join(args_low)
+    k_sub = _skip_leading_flags(args_low, _KUBECTL_FLAGS_WITH_VAL) if cmd in {"kubectl", "oc"} else args_low
+    tf_sub = _skip_leading_flags(args_low, _TERRAFORM_FLAGS_WITH_VAL) if cmd in {"terraform", "tofu"} else args_low
 
     destroy_hit = None
-    if cmd in {"terraform", "tofu", "pulumi", "cdk"} and args_low and args_low[0] == "destroy":
+    if cmd in {"terraform", "tofu", "pulumi", "cdk"} and tf_sub and tf_sub[0] == "destroy":
         destroy_hit = f"{cmd} destroy removes managed cloud infrastructure"
-    elif cmd in {"kubectl", "oc"} and args_low and args_low[0] == "delete":
+    elif cmd in {"kubectl", "oc"} and k_sub and k_sub[0] == "delete":
         destroy_hit = f"{cmd} delete removes Kubernetes resources"
     elif cmd == "helm" and args_low and args_low[0] in {"uninstall", "delete"}:
         destroy_hit = f"helm {args_low[0]} removes a deployed Helm release"

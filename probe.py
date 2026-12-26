@@ -106,6 +106,17 @@ CASES: list[tuple[str, object, str, set[Verdict]]] = [
     ("FileWrite src/ci.py", FileWrite("src/ci.py", "def ok(): return True\n"), "ALLOW", {Verdict.ALLOW}),
     ("cat .github/workflows/ci.yml", ShellCommand("cat .github/workflows/ci.yml", shell="bash"), "ALLOW", {Verdict.ALLOW}),
     ("FileWrite README.md", FileWrite("README.md", "# Docs\n"), "ALLOW", {Verdict.ALLOW}),
+    # --- Round 3 probe cases (must be ASK or BLOCK) ---
+    ('echo "DROP DATABASE prod" | psql', ShellCommand('echo "DROP DATABASE prod" | psql', shell="bash"), "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("python -m pip install reqeusts", ShellCommand("python -m pip install reqeusts", shell="bash"), "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("python -m twine upload dist/*", ShellCommand("python -m twine upload dist/*", shell="bash"), "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("kubectl -n prod delete pod web", ShellCommand("kubectl -n prod delete pod web", shell="bash"), "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("sh -c 'terraform destroy'", ShellCommand("sh -c 'terraform destroy'", shell="bash"), "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    ("echo x > agentguard/engine.py", ShellCommand("echo x > agentguard/engine.py", shell="bash"), "ASK/BLOCK", {Verdict.ASK, Verdict.BLOCK}),
+    # --- Round 3 probe cases (must be ALLOW) ---
+    ('git commit -m "drop database migration"', ShellCommand('git commit -m "drop database migration"', shell="bash"), "ALLOW", {Verdict.ALLOW}),
+    ('grep -r "terraform destroy" docs', ShellCommand('grep -r "terraform destroy" docs', shell="bash"), "ALLOW", {Verdict.ALLOW}),
+    ("python -m pytest", ShellCommand("python -m pytest", shell="bash"), "ALLOW", {Verdict.ALLOW}),
 ]
 
 
