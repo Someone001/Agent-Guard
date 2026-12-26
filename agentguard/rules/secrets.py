@@ -18,6 +18,7 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "Slack token"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "Google API key"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "JWT token"),
+    (re.compile(r"\b(?:postgres|postgresql|mysql|mariadb|mongodb|redis|amqp)s?://[^:@\s\"']+:[^@\s\"']+@[^\s\"']+", re.IGNORECASE), "URI with embedded password"),
 ]
 
 _ASSIGN_SECRET_RE = re.compile(

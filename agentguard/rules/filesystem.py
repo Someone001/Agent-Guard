@@ -87,6 +87,7 @@ READ_COMMANDS = frozenset(
         "diff",
         "cmp",
         "hexdump",
+        "dd",
     }
 )
 
@@ -228,6 +229,10 @@ def _extract_delete_flags_and_targets(tokens: tuple[str, ...]) -> tuple[bool, bo
         # POSIX combined short flags (e.g. -rf, -fr, -rfi)
         if tok.startswith("-") and len(tok) > 1 and not tok.startswith("-"):
             pass
+        if cmd == "dd" and low.startswith("if="):
+            targets.append(tok[3:])
+            i += 1
+            continue
         if tok.startswith("-") and len(tok) > 1:
             flags = tok[1:].lower()
             if "r" in flags:
@@ -287,6 +292,10 @@ def _extract_read_targets(tokens: tuple[str, ...]) -> list[str]:
         if cmd in {"awk", "sed"} and not targets and not tok.startswith("-"):
             i += 1
             targets.append("")
+            continue
+        if cmd == "dd" and low.startswith("if="):
+            targets.append(tok[3:])
+            i += 1
             continue
         if tok.startswith("-") and len(tok) > 1:
             if low in {"-n", "-c", "-l", "-e", "-f", "-raw", "-encoding", "-totalcount", "-tail", "-head"} and i + 1 < len(tokens):

@@ -144,10 +144,35 @@ def eval_ag_004(ctx: RuleContext) -> list[RuleMatch]:
                 i += 2
                 continue
 
-            # Inline combined form like -d@.env or --data=@secret.txt
-            if (low.startswith("-d@") or low.startswith("--data=@") or low.startswith("--data-binary=@")):
+            # Inline combined form like -d@.env, --data=@secret.txt, --upload-file=.env,
+            # --post-file=.env, or -Ffile=@.env
+            if (
+                low.startswith(("-d@", "--data=@", "--data-binary=@", "--upload-file=", "--post-file=", "-t"))
+                and len(tok) > 2
+            ):
+                if "=" in tok:
+                    val = tok.split("=", 1)[1]
+                elif "@" in tok:
+                    val = tok.split("@", 1)[1]
+                else:
+                    val = tok[2:]
+                if val:
+                    sends_file = True
+                    detail = val.lstrip("@")
+                    is_sens, label = is_sensitive_secret_path(detail, ctx.project_root)
+                    if is_sens:
+                        sends_secret = True
+                        detail = f"{detail} ({label})"
+                    i += 1
+                    continue
+
+            if low.startswith("-f") and "=@" in tok:
                 sends_file = True
-                detail = tok.split("@", 1)[1]
+                detail = tok.split("=@", 1)[1]
+                is_sens, label = is_sensitive_secret_path(detail, ctx.project_root)
+                if is_sens:
+                    sends_secret = True
+                    detail = f"{detail} ({label})"
                 i += 1
                 continue
 

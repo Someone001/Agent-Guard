@@ -54,12 +54,21 @@ python -m agentguard check --project . --audit --json shell "npm publish"
 
 ## Known Limitations
 
-**AgentGuard Stage 1 is NOT a sandbox.** It performs static pre-execution checks only and does not isolate processes, filesystems, or networks.
+**AgentGuard Stage 1/2 is NOT a sandbox.** It performs static pre-execution checks only and does not isolate processes, filesystems, or networks.
 
-What Stage 1 cannot catch on its own:
+What AgentGuard cannot catch on its own:
 - **Script files that run dangerous code** (e.g. `python cleanup.py`, `./deploy.sh`, `npm run custom-script`) — AgentGuard inspects the command line, not the contents of arbitrary script files or build scripts.
-- **Runtime indirection and obfuscation** beyond simple `VAR=val` tracking, `cd` tracking, subshells, `xargs`, and `base64`/`eval` patterns (e.g. multi-step file generation then execution, dynamic string slicing, or environment variables set outside the checked command string).
+- **Split secrets or multi-turn staging** — e.g. writing half an API key in one `edit_file` call and the other half in the next, or writing a script in turn 1 and running it in turn 2.
+- **Runtime indirection and obfuscation** beyond simple `VAR=val` tracking, `cd` tracking, subshells, `eval`, `xargs`, `find -exec`, `echo`/`printf | sh`, and `base64`/`eval` patterns (e.g. environment variables set outside the checked command string, hex/rot13 encoding, or dynamic string slicing).
+- **Tools that bypass or are unmapped by the `PreToolUse` hook** — only `run_command`, `read_file`, `write_file`, and `edit_file` are mapped; other tools return `force_ask` when the hook runs. Actions executed inside MCP servers, subagents running in separate workspaces without `hooks.json`, or direct user terminals bypass workspace hooks.
+- **Antigravity workspace hook fail-open behavior** — per Antigravity's official `hooks.md`, user/workspace `PreToolUse` hooks **fail open** if the hook crashes with a non-zero exit code, outputs malformed JSON, or exceeds the hook timeout. `antigravity.py` mitigates this with an internal 8s deadline and a catch-all wrapper that exits `0` with `force_ask`, but it cannot protect against being killed externally (e.g. missing Python binary or OS kill).
 - **Full shell semantics** — heredocs and unsupported shells return `ASK` rather than being fully emulated.
 - **Package registry reputation** — `AG-008` uses an offline known-good list; legitimate niche packages return `ASK`.
-- **Taint tracking** — Stage 1 does not track data flow across separate tool calls or agent turns.
+- **Taint tracking** — AgentGuard does not track data flow across separate tool calls or agent turns.
 - **Windows unprivileged symlinks** — symlink tests are skipped on Windows unless Developer Mode or administrator privileges are enabled.
+
+## Performance & False Alarms (Measured)
+- **Hook response time** (Windows, Python 3.12, `git status` payload):
+  - Warm in-process `evaluate_payload()`: **~11.8 ms/call** (avg over 100 calls)
+  - Cold subprocess `python antigravity.py`: **~501 ms/call** (avg over 5 calls; dominated by Python interpreter startup)
+- **False alarms**: **0/30** on normal dev commands (`tests/test_redteam.py`).

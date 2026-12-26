@@ -542,6 +542,12 @@ def unwrap_nested_command(segment: CommandSegment) -> Optional[tuple[str, str]]:
             return " ".join(tokens[idx:]), segment.shell
         return None
 
+    # eval "..." (bash)
+    if name == "eval" and len(tokens) >= 2:
+        expr = " ".join(tokens[1:]).strip()
+        if expr:
+            return expr, "bash"
+
     # Invoke-Expression / iex "..."
     if name in {"invoke-expression", "iex"} and len(tokens) >= 2:
         expr = " ".join(tokens[1:]).strip()

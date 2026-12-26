@@ -59,6 +59,59 @@ def _expand_tracked_vars(text: str, env_vars: dict[str, str]) -> str:
     return _VAR_REF_RE.sub(_sub, text)
 
 
+def _extract_find_exec_command(seg: CommandSegment) -> Optional[tuple[str, str]]:
+    """If seg is `find <paths...> -exec/-execdir/-ok <cmd> ...`, reconstruct inner command
+    replacing `{}` with the first find search path.
+    """
+    if seg.command_name not in {"find", "find.exe"}:
+        return None
+    tokens = seg.tokens
+    # Collect leading search paths before first flag/expression
+    search_paths: list[str] = []
+    idx = 1
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok.startswith("-") or tok in {"(", ")", "!", ","}:
+            break
+        search_paths.append(tok)
+        idx += 1
+    default_target = search_paths[0] if search_paths else "."
+    exec_flags = {"-exec", "-execdir", "-ok", "-okdir"}
+    while idx < len(tokens):
+        if tokens[idx].lower() in exec_flags:
+            end = idx + 1
+            while end < len(tokens) and tokens[end] not in {";", "+", r"\;"}:
+                end += 1
+            parts = [default_target if t == "{}" else t for t in tokens[idx + 1 : end]]
+            if parts:
+                return " ".join(parts), seg.shell
+        idx += 1
+    return None
+
+
+def _extract_piped_shell_payload(seg: CommandSegment, prev_seg: Optional[CommandSegment]) -> Optional[tuple[str, str]]:
+    """If `echo`/`printf` is piped directly into a shell interpreter, return (payload, shell)."""
+    if prev_seg is None or not prev_seg.tokens:
+        return None
+    if prev_seg.command_name not in {"echo", "printf"}:
+        return None
+    shell_targets = {
+        "sh": "bash", "bash": "bash", "zsh": "bash", "dash": "bash", "ksh": "bash",
+        "powershell": "powershell", "powershell.exe": "powershell", "pwsh": "powershell",
+        "pwsh.exe": "powershell", "iex": "powershell", "invoke-expression": "powershell",
+    }
+    target_shell = shell_targets.get(seg.command_name)
+    if target_shell is None:
+        return None
+    args = [t for t in prev_seg.tokens[1:] if not (prev_seg.command_name == "echo" and t == "-n")]
+    if not args:
+        return None
+    payload = " ".join(args).replace("\\n", "\n").strip()
+    if not payload:
+        return None
+    return payload, target_shell
+
+
 def _extract_xargs_command(seg: CommandSegment, prev_seg: Optional[CommandSegment]) -> Optional[tuple[str, str]]:
     """If seg is `xargs [flags] <cmd> [args...]`, reconstruct the inner command
     with literal arguments piped from echo/printf when available.
@@ -268,6 +321,40 @@ def _apply_shell_rules(
                 _apply_shell_rules(
                     x_cmd,
                     x_shell,
+                    project_root,
+                    action,
+                    rules,
+                    depth + 1,
+                    matches,
+                    config,
+                    allowlist,
+                    vars_map,
+                )
+
+            # Inspect `find <paths> -exec <cmd> {} +`
+            find_exec = _extract_find_exec_command(eval_seg)
+            if find_exec is not None:
+                f_cmd, f_shell = find_exec
+                _apply_shell_rules(
+                    f_cmd,
+                    f_shell,
+                    project_root,
+                    action,
+                    rules,
+                    depth + 1,
+                    matches,
+                    config,
+                    allowlist,
+                    vars_map,
+                )
+
+            # Inspect `echo "cmd" | bash` / `printf 'cmd\n' | sh`
+            piped_shell = _extract_piped_shell_payload(eval_seg, prev_seg)
+            if piped_shell is not None:
+                p_cmd, p_shell = piped_shell
+                _apply_shell_rules(
+                    p_cmd,
+                    p_shell,
                     project_root,
                     action,
                     rules,

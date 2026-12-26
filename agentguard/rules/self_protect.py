@@ -87,6 +87,25 @@ def eval_ag_010(ctx: RuleContext) -> list[RuleMatch]:
             )
             return matches
 
+    # `git checkout/restore/rm/mv` targeting protected AgentGuard files
+    if cmd in {"git", "git.exe"}:
+        args_low = [t.lower() for t in seg.tokens[1:]]
+        if any(sub in args_low for sub in ("checkout", "restore", "rm", "mv")):
+            for tok in seg.tokens[1:]:
+                if tok.startswith("-"):
+                    continue
+                if is_agentguard_protected_path(tok):
+                    matches.append(
+                        RuleMatch(
+                            rule_id="AG-010",
+                            verdict=Verdict.BLOCK,
+                            reason=f"Cannot revert, move, or delete protected AgentGuard path via git: {tok}",
+                            alternative="Ask the user to manage AgentGuard files directly.",
+                            segment=raw,
+                        )
+                    )
+                    return matches
+
     # Write/delete commands targeting AgentGuard files/dirs
     if cmd in _WRITE_OR_DELETE_CMDS:
         for tok in seg.tokens[1:]:
